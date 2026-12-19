@@ -13,10 +13,10 @@ Magic happens here.
 Fake current os as userdebug.
 
 #### Fake properties
-- ro.secure to 0
 - ro.debuggable to 1
-- service.adb.root to 1
 - ro.boot.verifiedbootstate to orange
+
+`ro.secure` and `service.adb.root` are passed through unmodified so `adbd` behaves like a `userdebug` build (unrooted by default, supporting `adb root` and `adb unroot`).
 
 #### Fixup SELinux Policies
 Add missing [SELinux policies](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/adbd.te) in production build.

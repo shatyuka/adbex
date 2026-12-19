@@ -13,18 +13,26 @@
 
 EXPORT int __android_log_is_debuggable() { return 1; }
 
-EXPORT int selinux_android_setcon(const char *con) { return 0; }
+typedef int (*selinux_android_setcon_t)(const char* con);
+selinux_android_setcon_t orig_selinux_android_setcon;
+EXPORT int selinux_android_setcon(const char* con) {
+  if (likely(orig_selinux_android_setcon && orig_selinux_android_setcon != selinux_android_setcon)) {
+    int ret = orig_selinux_android_setcon(con);
+    if (ret == 0) {
+      return 0;
+    }
+    klog(LOG_TAG, "selinux_android_setcon(%s) failed: %d (errno=%d)", con ? con : "(null)", ret, errno);
+  }
+  return 0;
+}
 
 // For Android 9+
 typedef void (*callback_t)(void* cookie, const char* name, const char* value, uint32_t serial);
 typedef void (*__system_property_read_callback_t)(const prop_info* pi, callback_t callback, void* cookie);
 __system_property_read_callback_t orig___system_property_read_callback;
 EXPORT void __system_property_read_callback(const prop_info* pi, callback_t callback, void* cookie) {
-  if (unlikely(!strcmp(pi->name, "ro.secure"))) {
-    klog(LOG_TAG, "__system_property_read: replaced ro.secure");
-    callback(cookie, pi->name, "0", pi->serial);
-  } else if (unlikely(!strcmp(pi->name, "service.adb.root"))) {
-    klog(LOG_TAG, "__system_property_read_callback: replaced service.adb.root");
+  if (unlikely(!strcmp(pi->name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_read_callback: replaced ro.debuggable");
     callback(cookie, pi->name, "1", pi->serial);
   } else if (unlikely(!strcmp(pi->name, "ro.boot.verifiedbootstate"))) {
     klog(LOG_TAG, "__system_property_read_callback: replaced ro.boot.verifiedbootstate");
@@ -38,13 +46,8 @@ EXPORT void __system_property_read_callback(const prop_info* pi, callback_t call
 typedef int (*__system_property_read_t)(const prop_info* pi, char* name, char* value);
 __system_property_read_t orig___system_property_read;
 EXPORT int __system_property_read(const prop_info* pi, char* name, char* value) {
-  if (unlikely(!strcmp(pi->name, "ro.secure"))) {
-    klog(LOG_TAG, "__system_property_read: replaced ro.secure");
-    if (name) strlcpy(name, pi->name, PROP_NAME_MAX);
-    strcpy(value, "0");
-    return (int)strlen("0");
-  } else if (unlikely(!strcmp(pi->name, "service.adb.root"))) {
-    klog(LOG_TAG, "__system_property_read: replaced service.adb.root");
+  if (unlikely(!strcmp(pi->name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_read: replaced ro.debuggable");
     if (name) strlcpy(name, pi->name, PROP_NAME_MAX);
     strcpy(value, "1");
     return (int)strlen("1");
@@ -63,12 +66,8 @@ EXPORT int __system_property_read(const prop_info* pi, char* name, char* value) 
 typedef int (*__system_property_get_t)(const char* name, char* value);
 __system_property_get_t orig___system_property_get;
 EXPORT int __system_property_get(const char* name, char* value) {
-  if (unlikely(!strcmp(name, "ro.secure"))) {
-    klog(LOG_TAG, "__system_property_get: replaced ro.secure");
-    strcpy(value, "0");
-    return (int)strlen("0");
-  } else if (unlikely(!strcmp(name, "service.adb.root"))) {
-    klog(LOG_TAG, "__system_property_get: replaced service.adb.root");
+  if (unlikely(!strcmp(name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_get: replaced ro.debuggable");
     strcpy(value, "1");
     return (int)strlen("1");
   } else if (unlikely(!strcmp(name, "ro.boot.verifiedbootstate"))) {
@@ -108,9 +107,9 @@ EXPORT int execle(UNUSED const char* path, const char* arg0, ...) {
     return -1;
   }
 
-  // KSU compatibility: inject ENV=/data/adb/ksu/.ksurc into envp
+  // KSU compatibility: inject ENV=/data/adb/ksu/.ksurc into envp when running as root
   char** new_envp = NULL;
-  if (access("/data/adb/ksu/.ksurc", F_OK) == 0) {
+  if (getuid() == 0 && access("/data/adb/ksu/.ksurc", F_OK) == 0) {
     int env_count = 0;
     while (envp[env_count]) env_count++;
     new_envp = malloc((env_count + 2) * sizeof(char*));
@@ -144,8 +143,38 @@ CONSTRUCTOR UNUSED void adbex_adbd_main() {
   klog(LOG_TAG, "injected into adbd");
   unsetenv("LD_PRELOAD");
 
-  // KSU compatibility: append /data/adb/ksu/bin to PATH
-  if (access("/data/adb/ksu/bin", F_OK) == 0) {
+  void* libc = dlopen("libc.so", RTLD_NOW);
+  if (libc) {
+    orig___system_property_read_callback =
+        (__system_property_read_callback_t)dlsym(libc, "__system_property_read_callback");
+    orig___system_property_read = (__system_property_read_t)dlsym(libc, "__system_property_read");
+    orig___system_property_get = (__system_property_get_t)dlsym(libc, "__system_property_get");
+    orig_execle = (execle_t)dlsym(libc, "execle");
+  }
+  void* libselinux = dlopen("libselinux.so", RTLD_NOW);
+  if (libselinux) {
+    orig_selinux_android_setcon = (selinux_android_setcon_t)dlsym(libselinux, "selinux_android_setcon");
+  }
+  klog(LOG_TAG, "__system_property_read_callback: %p", orig___system_property_read_callback);
+  klog(LOG_TAG, "__system_property_read: %p", orig___system_property_read);
+  klog(LOG_TAG, "__system_property_get: %p", orig___system_property_get);
+  klog(LOG_TAG, "execle: %p", orig_execle);
+  klog(LOG_TAG, "selinux_android_setcon: %p", orig_selinux_android_setcon);
+
+  char ro_secure[PROP_VALUE_MAX] = {0};
+  char adb_root[PROP_VALUE_MAX] = {0};
+  int is_adb_root = 0;
+  if (orig___system_property_get) {
+    int secure_len = orig___system_property_get("ro.secure", ro_secure);
+    int root_len = orig___system_property_get("service.adb.root", adb_root);
+    if ((secure_len > 0 && strcmp(ro_secure, "0") == 0) ||
+        (root_len > 0 && strcmp(adb_root, "1") == 0)) {
+      is_adb_root = !(root_len > 0 && strcmp(adb_root, "0") == 0);
+    }
+  }
+
+  // KSU compatibility: append /data/adb/ksu/bin to PATH when running as root
+  if (is_adb_root && access("/data/adb/ksu/bin", F_OK) == 0) {
     const char* path = getenv("PATH");
     if (path && *path) {
       char new_path[PATH_MAX];
@@ -156,17 +185,4 @@ CONSTRUCTOR UNUSED void adbex_adbd_main() {
       setenv("PATH", "/data/adb/ksu/bin", 1);
     }
   }
-
-  void* libc = dlopen("libc.so", RTLD_NOW);
-  if (libc) {
-    orig___system_property_read_callback =
-        (__system_property_read_callback_t)dlsym(libc, "__system_property_read_callback");
-    orig___system_property_read = (__system_property_read_t)dlsym(libc, "__system_property_read");
-    orig___system_property_get = (__system_property_get_t)dlsym(libc, "__system_property_get");
-    orig_execle = (execle_t)dlsym(libc, "execle");
-  }
-  klog(LOG_TAG, "__system_property_read_callback: %p", orig___system_property_read_callback);
-  klog(LOG_TAG, "__system_property_read: %p", orig___system_property_read);
-  klog(LOG_TAG, "__system_property_get: %p", orig___system_property_get);
-  klog(LOG_TAG, "execle: %p", orig_execle);
 }
