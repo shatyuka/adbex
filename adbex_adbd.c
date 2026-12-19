@@ -31,7 +31,10 @@ typedef void (*callback_t)(void* cookie, const char* name, const char* value, ui
 typedef void (*__system_property_read_callback_t)(const prop_info* pi, callback_t callback, void* cookie);
 __system_property_read_callback_t orig___system_property_read_callback;
 EXPORT void __system_property_read_callback(const prop_info* pi, callback_t callback, void* cookie) {
-  if (unlikely(!strcmp(pi->name, "ro.boot.verifiedbootstate"))) {
+  if (unlikely(!strcmp(pi->name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_read_callback: replaced ro.debuggable");
+    callback(cookie, pi->name, "1", pi->serial);
+  } else if (unlikely(!strcmp(pi->name, "ro.boot.verifiedbootstate"))) {
     klog(LOG_TAG, "__system_property_read_callback: replaced ro.boot.verifiedbootstate");
     callback(cookie, pi->name, "orange", pi->serial);
   } else if (likely(orig___system_property_read_callback)) {
@@ -43,7 +46,12 @@ EXPORT void __system_property_read_callback(const prop_info* pi, callback_t call
 typedef int (*__system_property_read_t)(const prop_info* pi, char* name, char* value);
 __system_property_read_t orig___system_property_read;
 EXPORT int __system_property_read(const prop_info* pi, char* name, char* value) {
-  if (unlikely(!strcmp(pi->name, "ro.boot.verifiedbootstate"))) {
+  if (unlikely(!strcmp(pi->name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_read: replaced ro.debuggable");
+    if (name) strlcpy(name, pi->name, PROP_NAME_MAX);
+    strcpy(value, "1");
+    return (int)strlen("1");
+  } else if (unlikely(!strcmp(pi->name, "ro.boot.verifiedbootstate"))) {
     klog(LOG_TAG, "__system_property_read: replaced ro.boot.verifiedbootstate");
     if (name) strlcpy(name, pi->name, PROP_NAME_MAX);
     strcpy(value, "orange");
@@ -58,7 +66,11 @@ EXPORT int __system_property_read(const prop_info* pi, char* name, char* value) 
 typedef int (*__system_property_get_t)(const char* name, char* value);
 __system_property_get_t orig___system_property_get;
 EXPORT int __system_property_get(const char* name, char* value) {
-  if (unlikely(!strcmp(name, "ro.boot.verifiedbootstate"))) {
+  if (unlikely(!strcmp(name, "ro.debuggable"))) {
+    klog(LOG_TAG, "__system_property_get: replaced ro.debuggable");
+    strcpy(value, "1");
+    return (int)strlen("1");
+  } else if (unlikely(!strcmp(name, "ro.boot.verifiedbootstate"))) {
     klog(LOG_TAG, "__system_property_get: replaced ro.boot.verifiedbootstate");
     strcpy(value, "orange");
     return (int)strlen("orange");
